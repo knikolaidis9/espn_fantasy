@@ -333,7 +333,9 @@
   "f9346b0a-7448-4e59-896e-92b2616af6e8": "CANCELED",
   "e6bbfd8a-af67-47f5-8988-d6e438043ec2": "EXECUTED",
   "dea63713-9d2b-458b-9b44-2c5c06583cdb": "EXECUTED",
-  "304202e6-a4a5-44da-af9f-4eb93b973566": "CANCELED"
+  "304202e6-a4a5-44da-af9f-4eb93b973566": "CANCELED",
+  "f61a6296-04c8-460b-b2c9-798e44b213a8": "PENDING",
+  "20a27e0e-6286-4172-9fb2-4431fdf84e2d": "EXECUTED"
  },
  "last_daily": "2026-11-28",
  "last_weekly": "2026-W48",
