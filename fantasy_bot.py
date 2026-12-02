@@ -5,10 +5,14 @@ import os
 import sys
 import time
 import traceback
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 import requests
+
+import periods as week_math
+from insights import Insights, lineup_alerts, pickup_report, power_report, projection_block, team_report
+from notify import Telegram, log, redact
 
 HERE = Path(__file__).resolve().parent
 CONFIG_FILE = HERE / "config.json"
@@ -41,12 +45,20 @@ COMMANDS = [
     ("today", "Trades from the last 24h + in review"),
     ("trades", "All trades from the last 7 days"),
     ("season", "Every trade this season"),
-    ("opponent", "This week's matchup"),
+    ("matchup", "This week's matchup, score and projected finish"),
+    ("pickups", "Best add/drop moves for your team"),
+    ("team", "Your roster ranked by value"),
+    ("power", "Every team's rank in each category"),
     ("games", "NBA games per team, this week and next"),
     ("fa", "Free agents with the most games"),
     ("weekly", "Full weekly report"),
     ("check", "Check for trade updates now"),
 ]
+NO_TEAM = "Couldn't work out which team is yours. Check that swid in config.json matches your ESPN login."
+COOKIE_DOMAIN = ".espn.com"
+RETRY_STATUS = (429, 500, 502, 503, 504)
+RETRY_WAITS = (2, 5)
+DAILY_PICKUPS = 3
 DEFAULTS = {
     "league_id": 4389508,
     "season": 2027,
@@ -65,10 +77,6 @@ class EspnError(Exception):
 
 def esc(s):
     return html.escape(str(s), quote=False)
-
-
-def log(msg):
-    print(f"{datetime.now():%Y-%m-%d %H:%M:%S}  {msg}", flush=True)
 
 
 def load_config():
@@ -121,73 +129,15 @@ def fmt_stat(sid, value):
     return f"{value:g}"
 
 
-def chunks(text, limit=3900):
-    out, cur = [], ""
-    for block in text.split("\n\n"):
-        candidate = f"{cur}\n\n{block}" if cur else block
-        if len(candidate) <= limit:
-            cur = candidate
-            continue
-        if cur:
-            out.append(cur)
-        while len(block) > limit:
-            cut = block.rfind("\n", 0, limit)
-            cut = cut if cut > 0 else limit
-            out.append(block[:cut])
-            block = block[cut:].lstrip("\n")
-        cur = block
-    if cur:
-        out.append(cur)
-    return out
-
-
-class Telegram:
-    def __init__(self, token, chat_id):
-        self.base = f"https://api.telegram.org/bot{token}"
-        self.chat_id = str(chat_id) if chat_id else ""
-        self.offset = None
-
-    def send(self, text):
-        for part in chunks(text):
-            r = requests.post(
-                f"{self.base}/sendMessage",
-                json={"chat_id": self.chat_id, "text": part, "parse_mode": "HTML", "disable_web_page_preview": True},
-                timeout=20,
-            )
-            if not r.ok:
-                log(f"Telegram send failed: {r.status_code} {r.text[:200]}")
-
-    def set_commands(self, commands):
-        try:
-            r = requests.post(
-                f"{self.base}/setMyCommands",
-                json={"commands": [{"command": c, "description": d} for c, d in commands]},
-                timeout=20,
-            )
-            if not r.ok:
-                log(f"Could not register commands: {r.status_code} {r.text[:200]}")
-        except requests.RequestException as e:
-            log(f"Could not register commands: {e}")
-
-    def updates(self, timeout=25):
-        params = {"timeout": timeout, "allowed_updates": json.dumps(["message"])}
-        if self.offset is not None:
-            params["offset"] = self.offset
-        r = requests.get(f"{self.base}/getUpdates", params=params, timeout=timeout + 15)
-        r.raise_for_status()
-        result = r.json().get("result", [])
-        if result:
-            self.offset = result[-1]["update_id"] + 1
-        return result
-
-
 class Espn:
     def __init__(self, cfg):
         self.league_url = LEAGUE_URL.format(season=cfg["season"], league=cfg["league_id"])
         self.game_url = GAME_URL.format(season=cfg["season"])
         self.swid = cfg["swid"]
+        self.season = cfg["season"]
         self.session = requests.Session()
-        self.session.cookies.update({"espn_s2": cfg["espn_s2"], "SWID": cfg["swid"]})
+        for name, value in (("espn_s2", cfg["espn_s2"]), ("SWID", cfg["swid"])):
+            self.session.cookies.set(name, value, domain=COOKIE_DOMAIN, path="/")
         self.session.headers.update({"Accept": "application/json"})
         self._schedule = (None, None)
 
@@ -197,6 +147,11 @@ class Espn:
             params["scoringPeriodId"] = period
         headers = {"x-fantasy-filter": json.dumps(flt)} if flt else None
         r = self.session.get(url or self.league_url, params=params, headers=headers, timeout=30)
+        for wait in RETRY_WAITS:
+            if r.status_code not in RETRY_STATUS:
+                break
+            time.sleep(wait)
+            r = self.session.get(url or self.league_url, params=params, headers=headers, timeout=30)
         if r.status_code in (401, 403):
             raise EspnError("ESPN rejected the login cookies (espn_s2 / SWID). Copy fresh ones from Chrome into config.json.")
         if not r.ok:
@@ -270,6 +225,24 @@ class Espn:
         }}
         return self.get(["kona_player_info"], period, flt).get("players", [])
 
+    def _stat_pool(self, period, limit, top_periods, splits):
+        flt = {"players": {
+            "filterStatus": {"value": ["FREEAGENT", "WAIVERS", "ONTEAM"]},
+            "limit": limit,
+            "sortPercOwned": {"sortPriority": 1, "sortAsc": False},
+            "filterStatsForTopScoringPeriodIds": {"value": top_periods, "additionalValue": splits},
+        }}
+        return self.get(["kona_player_info"], period, flt).get("players", [])
+
+    def player_pool(self, period, limit=500):
+        """Rostered players and free agents with season / last 7 / 15 / 30 day averages."""
+        splits = [f"{prefix}{self.season}" for prefix in ("00", "01", "02", "03")]
+        return self._stat_pool(period, limit, 5, splits)
+
+    def game_logs(self, period, limit, top_periods):
+        """The same pool with one stat entry per game played (used to retrain the model)."""
+        return self._stat_pool(period, limit, top_periods, [f"00{self.season}"])
+
 
 def group_trades(txs):
     groups = {}
@@ -308,15 +281,43 @@ class Bot:
         self.espn = Espn(cfg)
         self.tg = Telegram(cfg["telegram_token"], cfg["telegram_chat_id"])
         self.state = load_state()
+        self.insights = Insights(self.espn, cfg, log)
         self.ctx = None
+
+    def season_start(self):
+        """Date of scoring period 1 (cached in state), or None when the schedule can't be read.
+
+        Trade polling goes through here, so a schedule failure must not stop it."""
+        cached = self.state.get("season_start") or {}
+        if cached.get("season") == self.cfg["season"]:
+            try:
+                return date.fromisoformat(cached["date"])
+            except (KeyError, TypeError, ValueError):
+                log("Cached season start in state.json is unreadable; reading the schedule again.")
+        try:
+            start = week_math.season_start(self.espn.schedule())
+        except (EspnError, requests.RequestException, KeyError, TypeError, ValueError) as e:
+            log(f"Could not read the NBA schedule; week dates are unavailable this run: {e!r}")
+            return None
+        if start:
+            self.state["season_start"] = {"season": self.cfg["season"], "date": start.isoformat()}
+            save_state(self.state)
+        return start
 
     def refresh(self):
         lg = self.espn.league()
+        status = lg.get("status", {})
         teams = {t["id"]: team_name(t) for t in lg["teams"]}
         my = next((t["id"] for t in lg["teams"] if self.cfg["swid"] in [o.upper() for o in t.get("owners", [])]), None)
-        current = lg.get("scoringPeriodId") or lg.get("status", {}).get("latestScoringPeriod") or 1
+        current = lg.get("scoringPeriodId") or status.get("latestScoringPeriod") or 1
+        final = status.get("finalScoringPeriod") or current
         mps = {int(k): v for k, v in lg.get("settings", {}).get("scheduleSettings", {}).get("matchupPeriods", {}).items()}
-        mp = next((k for k, v in mps.items() if current in v), lg.get("status", {}).get("currentMatchupPeriod"))
+        start = self.season_start()
+        mp = status.get("currentMatchupPeriod") or (week_math.matchup_of(current, mps, start) if start else None)
+
+        def days(matchup):
+            return week_math.matchup_periods(matchup, mps, start, final) if start and matchup in mps else []
+
         known = {}
         for t in lg["teams"]:
             for e in t.get("roster", {}).get("entries", []):
@@ -325,8 +326,19 @@ class Bot:
                 if pid:
                     known[pid] = {"name": p.get("fullName", str(pid)), "position": POSITIONS.get(p.get("defaultPositionId"), "")}
         self.ctx = {"league": lg, "teams": teams, "my": my, "current": current, "mp": mp, "mps": mps,
-                    "periods": mps.get(mp, [current]), "known": known}
+                    "periods": days(mp) or [current], "next_periods": days(mp + 1) if mp else [], "known": known}
         return self.ctx
+
+    def insight(self, render, no_team=NO_TEAM):
+        """Run one of the insights reports against a fresh league snapshot."""
+        ctx = self.refresh()
+        if ctx["my"] is None:
+            return no_team
+        return render(ctx, self.insights.snapshot(ctx))
+
+    def extra(self, render, label):
+        """An insights section of a scheduled report: '' when it fails or my team is unknown."""
+        return self.optional(lambda: self.insight(render, ""), label)
 
     def name(self, tid):
         if tid == self.ctx["my"]:
@@ -453,7 +465,7 @@ class Bot:
         ctx = self.refresh()
         my, mp = ctx["my"], ctx["mp"]
         if my is None:
-            return "Couldn't work out which team is yours. Check that swid in config.json matches your ESPN login."
+            return NO_TEAM
         match = next((m for m in self.espn.matchups(ctx["current"]) if m.get("matchupPeriodId") == mp
                       and my in (m.get("home", {}).get("teamId"), m.get("away", {}).get("teamId"))), None)
         if not match or "away" not in match:
@@ -487,7 +499,16 @@ class Bot:
         hurt = [p for p in mine if p["injury"] and not p["ir"]]
         if hurt:
             lines.append("Injured on your active roster: " + ", ".join(f"{esc(p['name'])} ({p['injury'].replace('_', ' ').lower()})" for p in hurt))
-        return "\n".join(lines)
+        projection = self.optional(lambda: projection_block(ctx, self.insights.snapshot(ctx)), "Projection")
+        return "\n".join(lines) + (f"\n\n{projection}" if projection else "")
+
+    def optional(self, build, label):
+        """Run an extra report section; whatever goes wrong there must not lose the main report."""
+        try:
+            return build()
+        except Exception:
+            log(f"{label} section failed:\n{traceback.format_exc()}")
+            return ""
 
     def games_block(self, title, periods, sched):
         if not periods:
@@ -511,7 +532,7 @@ class Bot:
         label = "full week" if len(remaining) == len(ctx["periods"]) else "still to play"
         blocks = [f"📅 <b>NBA games per team</b>",
                   self.games_block(f"<b>This week · week {mp} ({label})</b>", remaining, sched)]
-        nxt = ctx["mps"].get(mp + 1) if mp else None
+        nxt = ctx["next_periods"]
         if nxt:
             blocks.append(self.games_block(f"<b>Next week · week {mp + 1}</b>", nxt, sched))
         return "\n\n".join(blocks)
@@ -520,7 +541,7 @@ class Bot:
         ctx = self.refresh()
         sched = self.espn.schedule()
         remaining = [p for p in ctx["periods"] if p >= ctx["current"]]
-        nxt = ctx["mps"].get(ctx["mp"] + 1, []) if ctx["mp"] else []
+        nxt = ctx["next_periods"]
         rows = []
         for p in self.espn.free_agents(ctx["current"]):
             info = p.get("player", {})
@@ -554,22 +575,19 @@ class Bot:
         try:
             parts.append(self.opponent_report())
         except Exception as e:
-            parts.append(f"Opponent report failed: {esc(e)}")
-        return "\n\n".join(parts)
+            parts.append(f"Opponent report failed: {esc(redact(e))}")
+        parts.append(self.extra(lineup_alerts, "Lineup check"))
+        parts.append(self.extra(lambda c, s: pickup_report(c, s, DAILY_PICKUPS), "Pickups"))
+        return "\n\n".join(p for p in parts if p)
 
     def weekly(self):
-        return "\n\n".join([f"🗓 <b>Weekly report · week {self.refresh()['mp']}</b>", self.opponent_report(), self.games_report(), self.free_agent_report()])
+        parts = [f"🗓 <b>Weekly report · week {self.refresh()['mp']}</b>", self.opponent_report(), self.games_report(),
+                 self.extra(pickup_report, "Pickups"), self.extra(team_report, "Team"),
+                 self.extra(power_report, "Power"), self.free_agent_report()]
+        return "\n\n".join(p for p in parts if p)
 
     def help_text(self):
-        return ("🤖 <b>Fantasy bot commands</b>\n"
-                "/today – trades from the last 24h + in review\n"
-                "/trades – all trades from the last 7 days\n"
-                "/season – every trade this season\n"
-                "/opponent – this week's matchup\n"
-                "/games – NBA games per team, this week and next\n"
-                "/fa – free agents with the most games\n"
-                "/weekly – full weekly report\n"
-                "/check – check for trade updates now")
+        return "🤖 <b>Fantasy bot commands</b>\n" + "\n".join(f"/{c} – {esc(d)}" for c, d in COMMANDS if c != "help")
 
     def handle(self, update):
         msg = update.get("message") or {}
@@ -581,26 +599,42 @@ class Bot:
             "/today": lambda: self.trade_report(hours=24, days_back=3, title="📋 <b>Trades · last 24h</b>"),
             "/trades": self.trade_report, "/week": self.trade_report,
             "/season": self.season_report,
-            "/opponent": self.opponent_report, "/games": self.games_report,
+            "/opponent": self.opponent_report, "/matchup": self.opponent_report, "/games": self.games_report,
+            "/pickups": lambda: self.insight(pickup_report), "/team": lambda: self.insight(team_report),
+            "/power": lambda: self.insight(power_report),
             "/fa": self.free_agent_report, "/weekly": self.weekly,
             "/check": lambda: f"Checked: {self.check_trades()} update(s).",
         }
         if cmd in actions:
-            self.safe(lambda: self.tg.send(actions[cmd]()))
+            self.safe(lambda: self.tg.send(actions[cmd]()), f"⚠️ {esc(cmd)} failed. Try again in a minute; the bot log has the details.")
 
-    def safe(self, fn):
+    def safe(self, fn, fail_msg=""):
+        """Run fn and log any failure. With fail_msg (a command reply) the user is told instead of left waiting."""
         try:
             return fn()
         except EspnError as e:
             log(f"ESPN error: {e}")
-            if "cookies" in str(e) and not self.state.get("auth_alerted"):
-                self.tg.send(f"⚠️ {esc(e)}")
-                self.state["auth_alerted"] = True
-                save_state(self.state)
+            if "cookies" in str(e):
+                if fail_msg or not self.state.get("auth_alerted"):
+                    self.tell(f"⚠️ {esc(e)}")
+                if not self.state.get("auth_alerted"):
+                    self.state["auth_alerted"] = True
+                    save_state(self.state)
+                return None
         except requests.RequestException as e:
             log(f"Network error: {e}")
         except Exception:
             log(traceback.format_exc())
+        if fail_msg:
+            self.tell(fail_msg)
+        return None
+
+    def tell(self, text):
+        """Send a short notice from an error handler; never raises."""
+        try:
+            self.tg.send(text)
+        except requests.RequestException as e:
+            log(f"Could not send a Telegram notice: {e}")
 
     def due(self, hhmm, last_key, key):
         now = datetime.now()
@@ -695,13 +729,15 @@ def main():
     bot = Bot(cfg)
     if a.test:
         bot.tg.send("✅ Test message from your fantasy bot")
-        for name, fn in [("trades (7 days)", bot.trade_report), ("opponent", bot.opponent_report), ("games", bot.games_report), ("free agents", bot.free_agent_report)]:
+        for name, fn in [("trades (7 days)", bot.trade_report), ("matchup", bot.opponent_report), ("games", bot.games_report),
+                         ("free agents", bot.free_agent_report), ("pickups", lambda: bot.insight(pickup_report)),
+                         ("team", lambda: bot.insight(team_report)), ("power", lambda: bot.insight(power_report))]:
             try:
                 bot.tg.send(fn())
                 print(f"sent {name} report")
             except Exception as e:
-                print(f"{name} report failed: {e}")
-                traceback.print_exc()
+                print(f"{name} report failed: {redact(e)}")
+                print(redact(traceback.format_exc()))
         return
     if a.once:
         return bot.run_once()

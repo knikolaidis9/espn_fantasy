@@ -3,3 +3,10 @@ state.tmp
 __pycache__/
 run_bot.bat
 *.log
+
+# local analysis and caches (league data stays off GitHub)
+analysis/
+data/
+.pytest_cache/
+.coverage
+*.stackdump
