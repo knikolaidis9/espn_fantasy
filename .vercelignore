@@ -1,0 +1,6 @@
+# Not needed by the deployed web endpoint.
+tests/
+analysis/
+.github/
+pytest.ini
+requirements-dev.txt

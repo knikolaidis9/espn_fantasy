@@ -1,6 +1,7 @@
 """Telegram delivery and logging for the fantasy bot."""
 import json
 import re
+import time
 from datetime import datetime
 
 import requests
@@ -8,6 +9,10 @@ import requests
 MESSAGE_LIMIT = 3900
 TAG_RE = re.compile(r"<[^>]+>")
 BOT_TOKEN_RE = re.compile(r"bot\d+:[A-Za-z0-9_-]+")
+# Who answers Telegram commands for the bot (see Telegram.web_status).
+POLLED, HOSTED, BROKEN, UNKNOWN = "polled", "hosted", "broken", "unknown"
+HEALTH_TIMEOUT = 30
+HEALTH_RETRY_SECONDS = 5
 
 
 def redact(text):
@@ -80,3 +85,33 @@ class Telegram:
         if result:
             self.offset = result[-1]["update_id"] + 1
         return result
+
+    def webhook_url(self):
+        """Address of the web deployment Telegram sends updates to; '' when the bot is polled."""
+        r = requests.get(f"{self.base}/getWebhookInfo", timeout=20)
+        r.raise_for_status()
+        return (r.json().get("result") or {}).get("url") or ""
+
+    def web_status(self):
+        """Who answers commands for this bot, as (status, detail).
+
+        POLLED: nobody, so the scheduled runner polls. HOSTED: a web deployment that is up.
+        BROKEN: a web deployment that answered with an error twice in a row. UNKNOWN: the check
+        itself failed. The detail never holds the address, because the runner's log is public."""
+        try:
+            url = self.webhook_url()
+            if not url:
+                return POLLED, ""
+            reply = requests.get(url, timeout=HEALTH_TIMEOUT)
+            if not reply.ok:  # a passing hiccup must not be taken for a dead deployment
+                time.sleep(HEALTH_RETRY_SECONDS)
+                reply = requests.get(url, timeout=HEALTH_TIMEOUT)
+        except requests.RequestException as e:
+            return UNKNOWN, type(e).__name__
+        return (HOSTED, "") if reply.ok else (BROKEN, f"HTTP {reply.status_code}")
+
+    def set_webhook(self, url, secret):
+        """Point Telegram at a web deployment. Returns '' on success, otherwise Telegram's answer."""
+        r = requests.post(f"{self.base}/setWebhook", timeout=20,
+                          json={"url": url, "secret_token": secret, "allowed_updates": ["message"]})
+        return "" if r.ok else f"{r.status_code} {r.text[:200]}"

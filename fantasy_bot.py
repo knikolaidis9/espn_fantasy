@@ -12,7 +12,7 @@ import requests
 
 import periods as week_math
 from insights import Insights, lineup_alerts, pickup_report, power_report, projection_block, team_report
-from notify import Telegram, log, redact
+from notify import BROKEN, POLLED, Telegram, log, redact
 
 HERE = Path(__file__).resolve().parent
 CONFIG_FILE = HERE / "config.json"
@@ -100,16 +100,18 @@ def load_config():
     return cfg
 
 
-def load_state():
-    if STATE_FILE.exists():
-        return json.loads(STATE_FILE.read_text(encoding="utf-8"))
+def load_state(path=None):
+    path = path or STATE_FILE
+    if path.exists():
+        return json.loads(path.read_text(encoding="utf-8"))
     return {"seen": {}, "last_daily": "", "last_weekly": "", "auth_alerted": False}
 
 
-def save_state(state):
-    tmp = STATE_FILE.with_suffix(".tmp")
+def save_state(state, path=None):
+    path = path or STATE_FILE
+    tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(state, indent=1), encoding="utf-8")
-    tmp.replace(STATE_FILE)
+    tmp.replace(path)
 
 
 def team_name(t):
@@ -276,13 +278,17 @@ def trade_status(txs):
 
 
 class Bot:
-    def __init__(self, cfg):
+    def __init__(self, cfg, state_file=None):
         self.cfg = cfg
         self.espn = Espn(cfg)
         self.tg = Telegram(cfg["telegram_token"], cfg["telegram_chat_id"])
-        self.state = load_state()
+        self.state_file = Path(state_file or STATE_FILE)
+        self.state = load_state(self.state_file)
         self.insights = Insights(self.espn, cfg, log)
         self.ctx = None
+
+    def save(self):
+        save_state(self.state, self.state_file)
 
     def season_start(self):
         """Date of scoring period 1 (cached in state), or None when the schedule can't be read.
@@ -301,7 +307,7 @@ class Bot:
             return None
         if start:
             self.state["season_start"] = {"season": self.cfg["season"], "date": start.isoformat()}
-            save_state(self.state)
+            self.save()
         return start
 
     def refresh(self):
@@ -421,7 +427,7 @@ class Bot:
             for t in txs:
                 seen[t["id"]] = t.get("status") or ""
         self.state["auth_alerted"] = False
-        save_state(self.state)
+        self.save()
         log(f"Checked trades: {len(groups)} trade(s), {sent} update(s) sent")
         return sent
 
@@ -608,18 +614,20 @@ class Bot:
         if cmd in actions:
             self.safe(lambda: self.tg.send(actions[cmd]()), f"⚠️ {esc(cmd)} failed. Try again in a minute; the bot log has the details.")
 
-    def safe(self, fn, fail_msg=""):
-        """Run fn and log any failure. With fail_msg (a command reply) the user is told instead of left waiting."""
+    def safe(self, fn, fail_msg="", waiting=True):
+        """Run fn and log any failure. With fail_msg the user is told instead of left waiting.
+
+        waiting=False is for scheduled reports: nobody asked, so a cookie warning already given is not repeated."""
         try:
             return fn()
         except EspnError as e:
             log(f"ESPN error: {e}")
             if "cookies" in str(e):
-                if fail_msg or not self.state.get("auth_alerted"):
+                if (fail_msg and waiting) or not self.state.get("auth_alerted"):
                     self.tell(f"⚠️ {esc(e)}")
                 if not self.state.get("auth_alerted"):
                     self.state["auth_alerted"] = True
-                    save_state(self.state)
+                    self.save()
                 return None
         except requests.RequestException as e:
             log(f"Network error: {e}")
@@ -636,24 +644,28 @@ class Bot:
         except requests.RequestException as e:
             log(f"Could not send a Telegram notice: {e}")
 
-    def due(self, hhmm, last_key, key):
-        now = datetime.now()
-        return now.strftime("%H:%M") >= hhmm and self.state.get(last_key) != key
+    def due(self, hhmm, last_key, key, any_time=False):
+        return (any_time or datetime.now().strftime("%H:%M") >= hhmm) and self.state.get(last_key) != key
 
-    def run_schedules(self):
+    def run_schedules(self, any_time=False):
+        """Send the daily and weekly reports when due; any_time skips the time-of-day check (daily cron)."""
         now = datetime.now()
         today = now.strftime("%Y-%m-%d")
-        if self.due(self.cfg["daily_time"], "last_daily", today):
+        if self.due(self.cfg["daily_time"], "last_daily", today, any_time):
             self.state["last_daily"] = today
-            save_state(self.state)
-            self.safe(lambda: self.tg.send(self.daily()))
+            self.save()
+            self.safe(lambda: self.tg.send(self.daily()), "⚠️ The daily report failed. Send /today or /opponent to get its parts by hand.",
+                      waiting=False)
         week_key = f"{now.isocalendar()[0]}-W{now.isocalendar()[1]}"
-        if DAYS[now.weekday()] == self.cfg["weekly_day"] and self.due(self.cfg["weekly_time"], "last_weekly", week_key):
+        if DAYS[now.weekday()] == self.cfg["weekly_day"] and self.due(self.cfg["weekly_time"], "last_weekly", week_key, any_time):
             self.state["last_weekly"] = week_key
-            save_state(self.state)
-            self.safe(lambda: self.tg.send(self.weekly()))
+            self.save()
+            self.safe(lambda: self.tg.send(self.weekly()), "⚠️ The weekly report failed. Send /weekly to try it again.", waiting=False)
 
     def run(self):
+        if self.tg.webhook_url():
+            sys.exit("A Telegram webhook is set, so a web deployment already answers this bot. "
+                     "Run with --once (trade checks only) or remove the webhook first.")
         self.tg.set_commands(COMMANDS)
         first_run = not self.state["seen"]
         if first_run:
@@ -684,15 +696,34 @@ class Bot:
             self.safe(lambda: self.tg.send("🤖 Fantasy bot is running on GitHub Actions. Send /help for commands.\n\n" + self.trade_report()))
         else:
             self.safe(self.check_trades)
-        self.run_schedules()
+        who, detail = self.tg.web_status()
+        if who in (POLLED, BROKEN):
+            self.run_schedules()
+        if who == POLLED:
+            self.poll_commands()
+        elif who == BROKEN:
+            self.warn_web_down(detail)
+        else:
+            log(f"Web deployment {who} {detail}".strip() + ": commands and scheduled reports are left to it.")
+        self.state["tg_offset"] = self.tg.offset
+        self.save()
+        log("Run finished")
+
+    def warn_web_down(self, detail):
+        """Tell the owner, once a day, that the web deployment has stopped answering."""
+        log(f"The web deployment is not answering: {detail}")
+        today = datetime.now().strftime("%Y-%m-%d")
+        if self.state.get("web_alerted") != today:
+            self.state["web_alerted"] = today
+            self.tell(f"⚠️ The web deployment is not answering ({esc(detail)}), so commands will not work until it is "
+                      "fixed. Reports come from the scheduled runner meanwhile.")
+
+    def poll_commands(self):
         try:
             for u in self.tg.updates(timeout=0):
                 self.handle(u)
         except requests.RequestException as e:
             log(f"Telegram polling error: {e}")
-        self.state["tg_offset"] = self.tg.offset
-        save_state(self.state)
-        log("Run finished")
 
 
 def find_chat(token):

@@ -274,6 +274,103 @@ def test_run_once_first_run_sends_summary_and_saves_state(bot):
     assert "t1" in json.loads(fb.STATE_FILE.read_text(encoding="utf-8"))["seen"]
 
 
+def test_run_once_leaves_commands_and_reports_to_an_active_web_deployment(bot):
+    bot.state["seen"] = {"older-trade": ""}
+    bot.cfg.update(daily_time="00:00")
+    bot.tg.webhook = "https://bot.example/api"
+    bot.tg._incoming = [message("/team")]
+    bot.run_once()
+    assert bot.tg.polled == 0 and not any("Daily report" in m for m in bot.tg.sent)
+    assert any("Trade update" in m for m in bot.tg.sent)
+
+
+def test_run_once_polls_and_reports_itself_without_a_web_deployment(bot):
+    bot.state["seen"] = {"older-trade": ""}
+    bot.cfg.update(daily_time="00:00")
+    bot.run_once()
+    assert bot.tg.polled == 1 and any("Daily report" in m for m in bot.tg.sent)
+
+
+def test_run_once_sends_no_reports_when_the_web_deployment_cannot_be_checked(bot):
+    bot.state["seen"] = {"older-trade": ""}
+    bot.cfg.update(daily_time="00:00")
+    bot.tg.web = (notify.UNKNOWN, "timed out")
+    bot.run_once()
+    assert bot.tg.polled == 0 and not any("Daily report" in m for m in bot.tg.sent)
+
+
+def test_run_once_takes_over_the_reports_and_warns_once_a_day_when_the_web_deployment_is_down(bot):
+    bot.state["seen"] = {"older-trade": ""}
+    bot.cfg.update(daily_time="00:00")
+    bot.tg.web = (notify.BROKEN, "HTTP 404")
+    bot.run_once()
+    bot.run_once()
+    warnings = [m for m in bot.tg.sent if "not answering" in m]
+    assert len(warnings) == 1 and "HTTP 404" in warnings[0]
+    assert bot.tg.polled == 0 and sum("Daily report" in m for m in bot.tg.sent) == 1
+
+
+def test_the_public_run_log_never_shows_the_web_address(bot, capsys):
+    bot.state["seen"] = {"older-trade": ""}
+    bot.tg.webhook = "https://bot.example/api"
+    bot.run_once()
+    out = capsys.readouterr().out
+    assert "hosted" in out and "bot.example" not in out
+
+
+def test_a_scheduled_report_does_not_repeat_a_cookie_warning_already_given(bot):
+    def rejected(*args, **kwargs):
+        raise fb.EspnError("ESPN rejected the login cookies")
+
+    bot.cfg.update(daily_time="00:00", weekly_day="never")
+    bot.espn.league = rejected
+    bot.state["auth_alerted"] = True
+    bot.run_schedules()
+    assert bot.tg.sent == []
+    bot.state.update(auth_alerted=False, last_daily="")
+    bot.run_schedules()
+    assert len(bot.tg.sent) == 1 and "cookies" in bot.tg.sent[0]
+
+
+def test_a_failed_scheduled_report_is_announced_instead_of_silently_skipped(bot):
+    def offline(*args, **kwargs):
+        raise requests.ConnectionError("down")
+
+    bot.cfg.update(daily_time="00:00", weekly_day="never")
+    bot.espn.transactions = offline
+    bot.run_schedules()
+    assert len(bot.tg.sent) == 1 and "daily report failed" in bot.tg.sent[0].lower()
+
+
+def test_loop_mode_refuses_to_start_while_a_web_deployment_answers_the_bot(bot):
+    bot.tg.webhook = "https://bot.example/api"
+    with pytest.raises(SystemExit, match="webhook"):
+        bot.run()
+    assert bot.tg.sent == []
+
+
+def test_run_schedules_any_time_ignores_the_clock_but_sends_once_a_day(bot):
+    bot.cfg.update(daily_time="24:00", weekly_time="24:00", weekly_day=fb.DAYS[fb.datetime.now().weekday()])
+    bot.run_schedules()
+    assert bot.tg.sent == []
+    bot.run_schedules(any_time=True)
+    bot.run_schedules(any_time=True)
+    assert sum("Daily report" in m for m in bot.tg.sent) == 1
+    assert sum("Weekly report" in m for m in bot.tg.sent) == 1
+
+
+def test_bot_keeps_its_state_in_the_file_it_was_given(tmp_path, monkeypatch):
+    monkeypatch.setattr(fb, "STATE_FILE", tmp_path / "default.json")
+    path = tmp_path / "elsewhere.json"
+    path.write_text(json.dumps({"seen": {"t0": ""}, "last_daily": "2026-12-01"}), encoding="utf-8")
+    made = fb.Bot(dict(CFG), state_file=path)
+    assert made.state["seen"] == {"t0": ""}
+    made.state["last_daily"] = "2026-12-02"
+    made.save()
+    assert json.loads(path.read_text(encoding="utf-8"))["last_daily"] == "2026-12-02"
+    assert not (tmp_path / "default.json").exists()
+
+
 def test_safe_reports_bad_cookies_once(bot):
     def bad():
         raise fb.EspnError("ESPN rejected the login cookies")
@@ -387,6 +484,48 @@ def test_telegram_updates_advance_the_offset(monkeypatch):
     assert tg.updates(timeout=0) == [{"update_id": 7}] and tg.offset == 8
     monkeypatch.setattr(fb.requests, "post", scripted([Reply(500, "nope")], []))
     tg.set_commands(fb.COMMANDS)
+
+
+def test_telegram_webhook_calls(monkeypatch):
+    tg, calls = notify.Telegram("token", CHAT_ID), []
+    monkeypatch.setattr(notify.requests, "get", scripted([Reply(200, data={"result": {"url": "https://bot.example/api"}})], []))
+    assert tg.webhook_url() == "https://bot.example/api"
+    monkeypatch.setattr(notify.requests, "get", scripted([Reply(200, data={"result": {"url": ""}})], []))
+    assert tg.webhook_url() == ""
+    monkeypatch.setattr(notify.requests, "post", scripted([Reply(200), Reply(400, "bad webhook: HTTPS url must be provided")], calls))
+    assert tg.set_webhook("https://bot.example/api", "s3cret") == ""
+    assert calls[0][1]["json"] == {"url": "https://bot.example/api", "secret_token": "s3cret", "allowed_updates": ["message"]}
+    assert "bad webhook" in tg.set_webhook("http://bot.example/api", "s3cret")
+
+
+def test_telegram_web_status_tells_who_answers_commands(monkeypatch):
+    tg, calls = notify.Telegram("token", CHAT_ID), []
+    hook = Reply(200, data={"result": {"url": "https://bot.example/api"}})
+    monkeypatch.setattr(notify.requests, "get", scripted([Reply(200, data={"result": {}})], []))
+    assert tg.web_status() == (notify.POLLED, "")
+    monkeypatch.setattr(notify.requests, "get", scripted([hook, Reply(200, "up")], calls))
+    assert tg.web_status() == (notify.HOSTED, "")
+    assert calls[1][0][0] == "https://bot.example/api"
+    monkeypatch.setattr(notify.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(notify.requests, "get", scripted([hook, Reply(404, "gone")], []))
+    assert tg.web_status() == (notify.BROKEN, "HTTP 404")
+
+
+def test_telegram_web_status_gives_a_failing_deployment_a_second_chance(monkeypatch):
+    waits, calls = [], []
+    hook = Reply(200, data={"result": {"url": "https://bot.example/api"}})
+    monkeypatch.setattr(notify.time, "sleep", waits.append)
+    monkeypatch.setattr(notify.requests, "get", scripted([hook, Reply(503, "busy"), Reply(200, "up")], calls))
+    assert notify.Telegram("token", CHAT_ID).web_status() == (notify.HOSTED, "")
+    assert len(calls) == 3 and waits == [notify.HEALTH_RETRY_SECONDS]
+
+
+def test_telegram_web_status_is_unknown_when_the_check_itself_fails(monkeypatch):
+    def offline(*args, **kwargs):
+        raise requests.ConnectionError("no route to https://api.telegram.org/bot123:abc/getWebhookInfo")
+
+    monkeypatch.setattr(notify.requests, "get", offline)
+    assert notify.Telegram("123:abc", CHAT_ID).web_status() == (notify.UNKNOWN, "ConnectionError")
 
 
 def test_make_league_fixture_matches_bot_expectations():

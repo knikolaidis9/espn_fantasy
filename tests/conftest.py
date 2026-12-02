@@ -2,6 +2,7 @@
 from datetime import datetime, timezone
 
 import valuation as val
+from notify import HOSTED, POLLED
 
 SEASON = 2027
 MY_TEAM, OPP_TEAM = 1, 2
@@ -159,9 +160,11 @@ class FakeEspn:
 
 
 class FakeTelegram:
-    def __init__(self, chat_id=CHAT_ID, incoming=None):
+    def __init__(self, chat_id=CHAT_ID, incoming=None, webhook=""):
         self.chat_id, self.offset, self.sent = chat_id, None, []
         self._incoming = incoming or []
+        self.webhook, self.secret, self.polled = webhook, "", 0
+        self.web = None  # set to (status, detail) to script what web_status() reports
 
     def send(self, text):
         self.sent.append(text)
@@ -170,5 +173,16 @@ class FakeTelegram:
         self.commands = commands
 
     def updates(self, timeout=25):
+        self.polled += 1
         out, self._incoming = self._incoming, []
         return out
+
+    def webhook_url(self):
+        return self.webhook
+
+    def web_status(self):
+        return self.web or ((HOSTED if self.webhook else POLLED), "")
+
+    def set_webhook(self, url, secret):
+        self.webhook, self.secret = url, secret
+        return ""
