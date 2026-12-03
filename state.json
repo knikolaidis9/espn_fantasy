@@ -345,10 +345,30 @@
   "4069ecfa-6c57-4de3-aa8b-2257fbfa7bb4": "EXECUTED",
   "52e5aa95-0f98-4e89-ad82-1eb1e2959a41": "PENDING",
   "08eb00ef-8a14-491a-9390-0011729f0db2": "CANCELED",
-  "e4bdfaff-b41c-40ba-a9d7-176e51d9c358": "EXECUTED"
+  "e4bdfaff-b41c-40ba-a9d7-176e51d9c358": "EXECUTED",
+  "2a087b75-4b96-4768-aa14-f7258616ce23": "EXECUTED",
+  "c47a1d84-4217-4160-a803-8b01a491956e": "",
+  "f903e2fc-69c2-46cd-ba67-b0130b0a339f": "EXECUTED",
+  "dbb9aaad-ef5b-4a28-aeea-b490b89cac4f": "EXECUTED",
+  "92306e0e-e50d-4bc9-ba66-939bbed36890": "EXECUTED",
+  "b25811fa-bbd4-408a-bc25-533cbc069c01": "EXECUTED",
+  "006fdf62-1ba7-4d51-914a-522bc3d16edb": "EXECUTED",
+  "24c631fb-79f3-4f03-beda-ca0cd64dd28d": "EXECUTED",
+  "3261b91f-f184-4059-8a3b-37703ca8fcbe": "EXECUTED",
+  "b0f73d7b-1c3d-4d4b-90b5-d9136de0eba8": "",
+  "3447dc06-8153-43b5-85d8-6c89ca548c88": "EXECUTED",
+  "2ecd8f2c-cb0e-4594-8387-7fc1a0d44bb7": "EXECUTED",
+  "7fd04caa-cc51-4a19-83c9-f34ce5b405e5": "EXECUTED",
+  "8842b3d5-527e-4558-958a-c225996f4300": "EXECUTED",
+  "90c16afc-f74b-410c-b41a-8923a50d6782": "EXECUTED",
+  "0a774afb-7f54-4822-b3f8-4b41c6de107b": "EXECUTED"
  },
  "last_daily": "2026-11-30",
  "last_weekly": "2026-W49",
  "auth_alerted": false,
- "tg_offset": 983600522
+ "tg_offset": 983600522,
+ "season_start": {
+  "season": 2027,
+  "date": "2026-10-20"
+ }
 }
