@@ -362,9 +362,14 @@
   "8842b3d5-527e-4558-958a-c225996f4300": "EXECUTED",
   "90c16afc-f74b-410c-b41a-8923a50d6782": "EXECUTED",
   "0a774afb-7f54-4822-b3f8-4b41c6de107b": "EXECUTED",
-  "dd330adc-b28b-4a98-9fad-30ff056f6370": "CANCELED"
+  "dd330adc-b28b-4a98-9fad-30ff056f6370": "CANCELED",
+  "ac7771e2-8a10-4342-9f16-557af731fa75": "",
+  "a8501ef4-d5ca-4a8e-bc5c-e292a176f3aa": "EXECUTED",
+  "ca837267-19a8-4cc4-bbe5-2b8e2a844f8a": "EXECUTED",
+  "24db1370-0740-4876-a962-e6c3010d6f46": "EXECUTED",
+  "3d9d2bce-b4f2-43af-a8fb-63cced3d9592": "CANCELED"
  },
- "last_daily": "2026-12-04",
+ "last_daily": "2026-12-05",
  "last_weekly": "2026-W49",
  "auth_alerted": false,
  "tg_offset": 983600522,
