@@ -420,9 +420,11 @@
   "2b087bd7-c28f-42b6-9a96-c4dd6f583308": "CANCELED",
   "ee56766b-c6cf-4d97-bc0f-e551b57c07d1": "EXECUTED",
   "e2c110c9-0015-45ba-8368-100a16cc73e8": "EXECUTED",
-  "e2e82902-f8ee-4da6-950a-f4857a139e04": "CANCELED"
+  "e2e82902-f8ee-4da6-950a-f4857a139e04": "CANCELED",
+  "04befd2e-19e7-4967-acb1-c7108add9bcb": "CANCELED",
+  "b9e9f627-4333-4a99-9618-4738cebd568c": "EXECUTED"
  },
- "last_daily": "2026-12-11",
+ "last_daily": "2026-12-12",
  "last_weekly": "2026-W49",
  "auth_alerted": false,
  "tg_offset": 983600522,
