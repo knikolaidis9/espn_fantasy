@@ -437,7 +437,9 @@
   "80156f23-2f83-4ae8-824e-b0ae3305eb49": "EXECUTED",
   "a20a539d-d62e-4261-9821-91525910038d": "EXECUTED",
   "1b42f0f9-4494-4608-9e9c-10ffc5c7c8e6": "PENDING",
-  "ece8c444-b4a6-4caa-8e68-26a036e5e890": "CANCELED"
+  "ece8c444-b4a6-4caa-8e68-26a036e5e890": "CANCELED",
+  "49fb74a9-218a-4da7-8cbe-333c3028a48a": "EXECUTED",
+  "b828d66f-f8c7-4214-8f0f-69b9e6f357cc": "EXECUTED"
  },
  "last_daily": "2026-12-16",
  "last_weekly": "2026-W49",
