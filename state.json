@@ -459,7 +459,14 @@
   "3246ff44-c846-4513-b682-48cf19b398f0": "PENDING",
   "5b4fd20f-396d-453b-9d5d-8b5d2c737f83": "EXECUTED",
   "a5e75e08-8438-4591-86c8-7388c62fc489": "CANCELED",
-  "c0c4bb04-8979-4517-b451-c637274c6333": "CANCELED"
+  "c0c4bb04-8979-4517-b451-c637274c6333": "CANCELED",
+  "dcfddf4d-ee4a-48cd-985a-e7478dd7adf0": "CANCELED",
+  "8bc32a83-e4f8-47f1-b8e5-605c06b7afe2": "",
+  "27247c53-7a36-420a-af80-5e01a837fabb": "EXECUTED",
+  "d2cd04cd-87a7-4ea3-904b-0d1d4f1a4223": "EXECUTED",
+  "5c157aaa-0764-4451-bba8-a98b6c06245e": "EXECUTED",
+  "d2a1769c-b018-4ce4-ae93-28d33e4b4b52": "EXECUTED",
+  "a09aa503-c901-4f30-b187-39d20b97143d": "PENDING"
  },
  "last_daily": "2026-12-19",
  "last_weekly": "2026-W49",
